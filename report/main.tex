@@ -1,0 +1,526 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{newtxtext,newtxmath}
+\usepackage{bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{cleveref}
+
+\sisetup{detect-all, group-separator={,}, group-minimum-digits=4}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=*}
+\graphicspath{{figures/}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\CTRAP}{CTRA-P}
+
+\title{\textbf{Coasting Through the Dark: Turn-Aware, Physics-Constrained and\\ Map-Aided Motion Models for GNSS Outages on F1 Trajectories}}
+\author{Herron Ha-Vi Nguyen\\ AA\,272: Global Positioning Systems, Stanford University, Fall 2026}
+\date{}
+
+\begin{document}
+\twocolumn[{%
+\maketitle
+\begin{abstract}
+When satellite signals are lost, a navigation filter must coast on its motion model. We ask whether a turn-aware model reduces GNSS positioning error during outages compared with a constant-velocity (CV) model, and how the answer changes as the outage grows. Reference trajectories are built from raw Formula~1 live-timing positions (the stream exposed by FastF1) for six 2023 pole laps. Because these positions are not surveyed measurements, we treat a documented smoothing of them as the exactly known truth \emph{inside} a simulation and synthesise pseudoranges and Doppler from a 24-satellite GPS constellation with a two-state receiver clock and time-correlated plus white errors. A tightly coupled EKF is run with six motion models: CV, constant acceleration (CA), constant turn rate and velocity (CTRV), constant turn rate and acceleration (CTRA), a physics-constrained CTRA (\CTRAP) with Singer-type decay and a friction-ellipse envelope, and a lap-prior model that takes curvature and speed from a \emph{different} driver's lap. Process noise is tuned by innovation likelihood on two training tracks; results are reported on four held-out tracks (\num{2895} outage onsets per model). For a 1-s gap, \CTRAP{} lowers the median horizontal error from 7.3~m to 3.2~m (paired ratio 0.44, 95\% CI {[0.42, 0.45]}). The advantage shrinks with gap length: at 5~s \CTRAP{} is 15\% better than CV but plain CTRA is 20\% worse, and at 10~s no extrapolating model beats CV. The lap prior keeps the 10-s median error at 6.6~m. Off-model synthetic manoeuvres show that no single kinematic model wins everywhere, and covariance-consistency tests show that CV and CTRV are strongly overconfident during outages.
+\end{abstract}
+\vspace{1em}}]
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+GNSS positioning in a moving vehicle is interrupted by tunnels, bridges, grandstands and foliage. During a complete outage a tightly coupled filter receives no measurements and its estimate evolves only through the process model; with partial visibility the model must also supply the geometry that the missing satellites would have provided \citep{groves2013,misra2011}. Racing exaggerates the difficulty: an F1 car changes speed at up to $\sim$4~g and its heading by more than \SI{90}{\degree} in a few seconds, so the assumption built into the motion model decides how quickly the solution diverges.
+
+The proposal for this project asked: \emph{Can a turn-aware motion model reduce GNSS positioning error during signal outages compared with a constant-velocity model?} Instructor feedback sharpened the question in four ways, each of which this report addresses directly (\cref{tab:feedback}):
+\begin{enumerate}
+\item FastF1 positions are not exact; use the chosen path as the known answer \emph{within} the simulation and document any smoothing (\cref{sec:truth}).
+\item Compare the methods as GNSS gaps lengthen (\cref{sec:gap}).
+\item Test a manoeuvre that does not follow the turn model, so the evaluation does not merely reward the assumptions used to create the motion (\cref{sec:offmodel}).
+\item Use \citet{ryu2004} for physical constraints, \citet{sarkka2023} to compare motion models and quantify the uncertainty of each predicted path, and the FastF1 source \citep{fastf1} to understand how channels are merged and interpolated.
+\end{enumerate}
+
+\paragraph{Problem statement.}
+Let $\vect p(t)\in\mathbb R^3$ be the vehicle's true position and let a receiver track pseudoranges and Doppler until the onset time $t_0$, after which no satellite is available for a gap of length $L$. A motion model $\mathcal M$ maps the filtered state $\hat{\vect x}(t_0)$ and covariance $\vect P(t_0)$ to a prediction $\hat{\vect p}_{\mathcal M}(t_0+L)$ with covariance $\vect P_{\mathcal M}(t_0+L)$. We seek the model that minimises the horizontal error
+\begin{equation}
+e_{\mathcal M}(L) = \bigl\|\,[\hat{\vect p}_{\mathcal M}(t_0+L)-\vect p(t_0+L)]_{e,n}\bigr\|
+\label{eq:problem}
+\end{equation}
+over the distribution of onsets $t_0$ on held-out laps, for each $L\in(0,10]$~s, \emph{and} whose covariance is consistent, i.e.\ the true position falls inside the predicted 95\% region 95\% of the time. The null hypothesis is that a turn-aware model does not reduce the median of $e_{\mathcal M}(L)$ relative to CV.
+
+\paragraph{Contributions.}
+(i) A documented, validated pipeline that turns raw F1 timing positions into a physically plausible reference path, including the finding that the residual is dominated by $\sim$40~ms timestamp jitter rather than geometric noise.
+(ii) A pseudorange-and-Doppler tightly coupled EKF in which six motion models share identical discretisation, measurement handling and tuning protocol.
+(iii) A gap-length sweep from 0 to 10~s with paired statistics, decomposition into model-structure versus onset-estimation error, partial-visibility and smoothing experiments, and an uncertainty-consistency analysis.
+(iv) Off-model stress tests in which the best model changes with the manoeuvre.
+
+% =====================================================================
+\section{Related work}
+\label{sec:related}
+\textbf{Motion models for vehicles.} CV and CA models with white-noise acceleration or jerk are standard in tracking \citep{barshalom2001}. \citet{schubert2008} compared curvilinear models (CTRV, CTRA and others) for road vehicles and found that turn-aware models track manoeuvring cars better; we extend this to outage prediction at racing accelerations. \citet{singer1970} modelled manoeuvre acceleration as a first-order Gauss--Markov process, which motivates the decaying acceleration and yaw rate in \CTRAP.
+
+\textbf{Vehicle dynamics with GPS.} \citet{ryu2004} estimated vehicle states and parameters (sideslip, tyre stiffness, roll) from GPS and inertial sensors and stressed physical consistency of the estimated dynamics. We do not have the same sensors, but we borrow the idea of checking estimates against physical limits: a friction ellipse bounding combined longitudinal and lateral acceleration, a power limit and non-negative speed. \citet{mohanty2021} used vehicle dynamics to aid precise GNSS relative positioning between two drifting cars, a racing-like setting in which dynamics carry information that measurements lack.
+
+\textbf{Bayesian filtering and smoothing.} \citet{sarkka2023} present the EKF, the extended Rauch--Tung--Striebel (RTS) smoother \citep{rts1965} and maximum-likelihood parameter estimation from the innovation sequence (the ``energy function''). We use all three, and their consistency checks (NEES, confidence-region coverage) to assess the honesty of each predicted path.
+
+\textbf{Map aiding.} Map matching constrains a vehicle to a known road network \citep{quddus2007}. On a race track the path is known extremely well and is driven repeatedly; racing-line generation \citep{kapania2016} relies on the same curvature profile that our lap-prior model borrows from another driver.
+
+% =====================================================================
+\section{Reference trajectories from F1 timing data}
+\label{sec:truth}
+\subsection{Data source and what it is not}
+FastF1 \citep{fastf1} wraps the official F1 live-timing feed. Current FastF1 (v3.8.1 here) requires an F1TV login to fetch the feed; the same \texttt{Position.z} and \texttt{CarData.z} streams are republished without authentication by OpenF1 \citep{openf1}, which we use. For each 2023 qualifying session we take the fastest lap and, separately, the fastest lap of a \emph{different} driver (used only to build the lap prior of \cref{sec:map}). Inspecting \texttt{fastf1/core.py} shows three things relevant to this study:
+\begin{itemize}
+\item Position channels $X,Y,Z$ are reported in units of \SI{0.1}{m} in an arbitrary track-fixed frame.
+\item \texttt{Lap.get\_telemetry()} merges car and position data on the union of both time bases and \emph{quadratically interpolates} $X,Y,Z$ onto car-data timestamps (\texttt{merge\_channels}, \texttt{\_CHANNELS['X']['method']='quadratic'}); the docstring itself warns that this ``partially contains interpolated values''.
+\item The \texttt{Distance} channel is obtained by integrating the \texttt{Speed} channel, not from positions.
+\end{itemize}
+We therefore use only raw position samples (the equivalent of \texttt{Lap.get\_pos\_data()}), and keep the car's \texttt{Speed} channel as an \emph{independent} check. Raw samples arrive at a median interval of 0.24--0.26~s with gaps up to 1.2~s (\cref{tab:truth}). \Cref{fig:tracks} shows the six reference laps; they span a low-speed street circuit (Monaco, 211~km/h tunnel entry), a power circuit (Monza, 350~km/h) and high-speed sweepers (Spa, Suzuka, Silverstone).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_tracks.pdf}
+\caption{The six 2023 qualifying laps used as reference trajectories, coloured by speed. Four are held out for testing; Silverstone and Suzuka are used only to tune process noise and the \CTRAP{} correlation times.}
+\label{fig:tracks}
+\end{figure*}
+
+\subsection{Smoothing and its selection}
+Each horizontal coordinate is fitted with a cubic smoothing spline
+\begin{equation}
+\hat f = \arg\min_f \sum_i \bigl(x_i - f(t_i)\bigr)^2 + \lambda \int \ddot f(t)^2\,dt ,
+\label{eq:spline}
+\end{equation}
+on the raw samples of the timed lap plus a 3-s margin each side \citep{wahba1990}. Generalised cross-validation selected $\lambda$ far too small on some laps (Suzuka: peak ``braking'' of 61~g), because the noise is not white in the coordinates. We instead choose
+\begin{equation}
+\lambda^\star = \arg\min_{\lambda\in\Lambda} \operatorname{RMS}_j \Bigl(\bigl\|\dot{\hat{\vect f}}(t_j)\bigr\| - v^{\mathrm{car}}_j\Bigr),
+\end{equation}
+over $\Lambda = \{10^{-2},\dots,10^{0.5}\}$ (11 log-spaced values), where $v^{\mathrm{car}}_j$ is the independent Speed channel. Height uses a fixed heavier weight ($\lambda_z=10$). Speed, heading $\psi=\operatorname{atan2}(\dot y,\dot x)$, longitudinal and lateral acceleration and yaw rate $\omega=a_{\mathrm{lat}}/v$ are analytic derivatives of the spline, sampled at 10~Hz on $[0,T_{\mathrm{lap}}]$.
+
+\subsection{Validation and what the smoothing changes}
+\Cref{fig:data,tab:truth} summarise the checks.
+\begin{itemize}
+\item \textbf{Residual structure.} Decomposing raw-minus-smoothed residuals into the local along- and cross-track directions gives $\sigma_\parallel = $ 2.4--3.1~m and $\sigma_\perp=$ 0.9--1.8~m. Along-track dominance at $\sim$80~m/s implies $\sim$40~ms timing jitter: raw finite differences reach 133--233~m/s while the car never exceeds 97~m/s.
+\item \textbf{Independent speed.} The spline speed matches the Speed channel to 1.9--3.1~m/s RMS with a small negative bias (0.25--0.65~m/s), consistent with mild corner cutting.
+\item \textbf{Physical limits.} Peak lateral acceleration is 4.1--5.1~g, peak braking 2.9--3.8~g and peak drive 1.4--2.0~g, inside F1 capability; lap lengths are 1.1--3.1\% shorter than the official figures.
+\end{itemize}
+The main change smoothing makes is to \emph{attenuate peaks}: real F1 cars brake at about 5~g, so our reference is somewhat gentler than reality and the outage errors reported below are best read as lower bounds. Inside the simulation the smoothed curve is the exact truth: all measurements are generated from it and all errors are computed against it.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_data_pipeline.pdf}
+\caption{Reference-path construction (Monza). (a) Raw 4-Hz samples and the smoothed path. (b) Residuals are 2.4$\times$ larger along-track than cross-track, which indicates timing jitter. (c) Raw finite-difference speed is unusable; the spline matches the independent car Speed channel. (d) g-g diagram of all six reference laps with the \CTRAP{} envelope.}
+\label{fig:data}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Raw data and reference-path diagnostics. $\Delta t$: raw sample interval; $\sigma_\parallel,\sigma_\perp$: along/cross-track residual; $e_v$: RMS speed error vs.\ the Speed channel.}
+\label{tab:truth}
+\small
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Track & $N_{\mathrm{raw}}$ & $\Delta t_{\max}$ & $\lambda^\star$ & $\sigma_\parallel$ & $\sigma_\perp$ & $e_v$ & $|a_{\mathrm{lat}}|$ & $a_{\mathrm{brk}}$\\
+ & & [s] & & [m] & [m] & [m/s] & [g] & [g]\\
+\midrule
+Monza$^\dagger$ & 328 & 1.12 & 0.32 & 3.07 & 1.25 & 1.94 & 4.45 & 3.82\\
+Monaco$^\dagger$ & 280 & 0.84 & 0.18 & 2.69 & 1.33 & 3.06 & 4.15 & 3.11\\
+Spa$^\dagger$ & 418 & 1.10 & 0.18 & 2.99 & 1.04 & 2.50 & 5.01 & 3.44\\
+Singapore$^\dagger$ & 364 & 1.18 & 0.18 & 2.43 & 0.88 & 2.63 & 4.34 & 3.67\\
+Silverstone & 359 & 1.20 & 0.32 & 2.84 & 1.81 & 2.42 & 4.77 & 2.89\\
+Suzuka & 372 & 0.68 & 0.18 & 2.54 & 1.46 & 2.61 & 5.05 & 3.56\\
+\bottomrule
+\multicolumn{9}{l}{\footnotesize $^\dagger$ test track; the others are used only for tuning.}
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{GNSS measurement simulation}
+\label{sec:gnss}
+\paragraph{Frame and geometry.} The F1 $X,Y,Z$ frame is treated as local East-North-Up about the circuit's geodetic coordinates; its true rotation relative to north is unknown and irrelevant to the comparison. Satellites follow a nominal 24-slot GPS constellation: six planes \SI{60}{\degree} apart, inclination \SI{55}{\degree}, circular orbits of radius \SI{26559.7}{km}, four satellites per plane with a \SI{15}{\degree} inter-plane phase offset, propagated in ECEF including Earth rotation. A random epoch within the ground-track period is drawn per seed. With a \SI{10}{\degree} mask, 6--8 satellites are in view (median HDOP 1.09, range 0.86--1.46).
+
+\paragraph{Pseudoranges.} For satellite $i$ at epoch $k$,
+\begin{equation}
+\rho_k^i = \|\vect r^i_k - \vect r_k\| + b_k + \sigma_m(\theta^i_k)\, g^i_k + \sigma_w(\theta^i_k)\, \eta^i_k ,
+\label{eq:rho}
+\end{equation}
+with $\eta\sim\mathcal N(0,1)$ white, $g^i_{k+1} = \phi g^i_k + \sqrt{1-\phi^2}\,\xi$, $\phi=e^{-\Delta t/\tau_m}$, $\tau_m = 60$~s, representing residual ionosphere, troposphere, ephemeris and slow multipath. Elevation scaling is $\sigma_w(\theta)=\sqrt{0.4^2 + (0.8/\sin\theta)^2}$~m and $\sigma_m(\theta)=1.2/\sqrt{\sin\theta}$~m. Light-time and Sagnac corrections are assumed applied (they would enter simulator and filter identically).
+
+\paragraph{Doppler.} Pseudorange rates $\dot\rho^i_k = (\vect v^i_k - \vect v_k)^\top \vect u^i_k + d_k + \nu^i_k$, with unit line of sight $\vect u^i_k$ and $\nu\sim\mathcal N(0, (0.1/\sqrt{\sin\theta})^2)$~m/s. All modern receivers output Doppler; without it the motion state at outage onset is poorly observed (ablation in \cref{sec:ablation}).
+
+\paragraph{Receiver clock.} Bias $b$ and drift $d$ (in metres and m/s) follow the two-state random walk of \citet{brown2012} with TCXO Allan coefficients $h_0=2\times10^{-19}$, $h_{-2}=2\times10^{-20}$, giving PSDs $q_b = \tfrac{h_0}{2}c^2 = \SI{9.0e-3}{m^2/s}$ and $q_d = 2\pi^2 h_{-2} c^2 = \SI{3.55e-2}{m^2/s^3}$; $b_0\sim\mathcal U(\pm\SI{300}{km})$, $d_0\sim\mathcal N(0, 100^2)$.
+
+Measurements are generated at 10~Hz. The filter assumes white noise with variance $\sigma_w^2+\sigma_m^2$, i.e.\ the correlated part is deliberately left unmodelled, as in most receivers.
+
+% =====================================================================
+\section{Estimators}
+\label{sec:est}
+\subsection{Tightly coupled EKF}
+All filters share the state tail $[b,\, d]$ and the measurement model \cref{eq:rho} plus Doppler. Each motion model is written in continuous time, $\dot{\vect x} = \vect f(\vect x) + \vect G \vect w$, $\E[\vect w\vect w^\top]=\operatorname{diag}(\vect q)\,\delta(t-s)$. The mean is propagated by RK4 (two sub-steps of 0.05~s), the transition matrix $\vect\Phi$ by central differences of the RK4 map, and the discrete process noise by the Van Loan series \citep{vanloan1978} with $\vect A=\partial\vect f/\partial\vect x$:
+\begin{equation}
+\begin{aligned}
+\vect Q_d &= \textstyle\sum_{n=0}^{5} \frac{\Delta t^{n+1}}{(n+1)!}\vect C_n,\qquad \vect C_0 = \vect G\operatorname{diag}(\vect q)\vect G^\top,\\
+\vect C_n &= \vect A\vect C_{n-1}+\vect C_{n-1}\vect A^\top ,
+\end{aligned}
+\end{equation}
+which is exact for CV and accurate to $O(\Delta t^7)$ otherwise. Updates stack all pseudoranges and pseudorange rates, use analytic Jacobians and the Joseph form. Because raw measurements are processed, the filter updates with any number of satellites, including one. Initialisation uses two single-epoch weighted least-squares fixes 0.5~s apart.
+
+\subsection{Motion models}
+\label{sec:models}
+Position $\vect p=[e,n,u]$; vertical motion is a random-walk velocity $v_u$ ($q=\SI{0.5}{m^2/s^3}$) in every model.
+\begin{itemize}
+\item \textbf{CV}: $[\vect p, v_e, v_n, v_u]$, white acceleration $q_a$.
+\item \textbf{CA}: adds $[a_e, a_n]$, white jerk $q_j$.
+\item \textbf{CTRV}: $[\vect p, v, \psi, \omega, v_u]$; $\dot e = v\cos\psi$, $\dot n = v\sin\psi$, $\dot\psi=\omega$; white $\dot v$ ($q_a$) and $\dot\omega$ ($q_\omega$).
+\item \textbf{CTRA}: adds tangential acceleration $a$ with $\dot v=a$; white $\dot a$ ($q_j$) and $\dot\omega$ ($q_\omega$).
+\item \textbf{\CTRAP}: CTRA with Singer-type mean reversion $\dot a = -a/\tau_a + w_a$, $\dot\omega=-\omega/\tau_\omega+w_\omega$, and a physical envelope applied to the predicted mean after every step (inspired by \citet{ryu2004}):
+\begin{equation}
+\begin{gathered}
+0\le v\le v_{\max},\qquad a_{\mathrm{brk}}\le a\le \min\!\Bigl(a_{\mathrm{trc}},\tfrac{P/m}{v}\Bigr),\\
+\Bigl(\tfrac{a}{a_x}\Bigr)^2+\Bigl(\tfrac{v\omega}{a_y}\Bigr)^2\le 1,
+\end{gathered}
+\end{equation}
+where violating points are scaled back onto the ellipse. We use $a_y = -a_{\mathrm{brk}} = 5.5$~g, $a_{\mathrm{trc}}=1.6$~g, $P/m=\SI{937.5}{W/kg}$ (750~kW, 800~kg) and $v_{\max}=\SI{100}{m/s}$. The correlation times come from the first $1/e$ crossing of the autocorrelation of $a(t)$ and $\omega(t)$ on the \emph{training} laps: $\tau_a=1.25$~s, $\tau_\omega=1.65$~s. The envelope truncates the mean only; the covariance is propagated unconstrained.
+\end{itemize}
+
+\subsection{Lap-prior (map-aided) model}
+\label{sec:map}
+A reference line $\vect m(s)$ with unit tangent $\vect t(s)$, normal $\vect n(s)$, curvature $\kappa(s)$, speed $v_{\mathrm{ref}}(s)$ and acceleration $a_{\mathrm{ref}}(s)$ is built, with the same pipeline, from the fastest lap of a \emph{different} driver in the same session (median line offset to the test lap 1.1--1.9~m). The state is $[s,\ l,\ \dot l,\ u,\ v,\ v_u,\ b,\ d]$ with
+\begin{equation}
+\vect p = \vect m(s) + l\,\vect n(s),\qquad \vect v = v\,\vect t(s) + \dot l\,\vect n(s),
+\end{equation}
+\begin{equation}
+\dot s = v,\quad \ddot l = -\dot l/\tau_l + w_l,\quad \dot v = a_{\mathrm{ref}}(s) + \frac{v_{\mathrm{ref}}(s)-v}{\tau_v} + w_v ,
+\end{equation}
+$\tau_l = 1$~s, $\tau_v=3$~s. The lateral-rate state is essential: without it the precise Doppler forced the arc length to move backwards through Monaco's chicane, where the two drivers' headings differ, and the filter diverged (filtered RMS 223~m before the fix, 2.0~m after). Turning is never extrapolated: it is read from the map. Because this model uses information the others lack, it is reported as a separate class.
+
+\subsection{RTS smoothing}
+For offline reconstruction we run the extended RTS smoother \citep{sarkka2023} over filter runs that contain an inserted gap.
+
+% =====================================================================
+\section{Experimental protocol}
+\label{sec:protocol}
+\paragraph{Train/test split and tuning.} Process-noise intensities are chosen on Silverstone and Suzuka (two seeds each) by minimising the negative log-likelihood of the innovations,
+\begin{equation}
+\mathcal J(\vect q) = \tfrac12\sum_k \bigl[\vect\nu_k^\top \vect S_k^{-1}\vect\nu_k + \log\det(2\pi\vect S_k)\bigr],
+\end{equation}
+over a log grid (\cref{tab:tuning}, \cref{fig:tuning}). No truth is used. All reported results are on Monza, Monaco, Spa and Singapore unless stated.
+
+\paragraph{Complete outages.} For each lap and noise seed (5 seeds), the full-sky EKF is run once; from every fifth epoch (every 0.5~s) between 5~s into the lap and 10.1~s before its end, the filtered state is propagated open-loop for 10~s. This yields \num{2895} onsets per model on the test tracks (\num{4355} on all six), classified at onset as straight (\num{1575}), braking ($a<-1$~g; 260) or cornering ($|a_{\mathrm{lat}}|>1.5$~g; \num{1060}).
+
+\paragraph{Metrics.} Horizontal error $e(L) = \|\hat{\vect p}_{k_0+L}-\vect p_{k_0+L}\|$; the 2-D NEES $\epsilon = \vect e^\top \vect P^{-1}\vect e$ of the horizontal position block; and coverage, the fraction with $\epsilon\le\chi^2_{2,0.95}=5.99$ \citep{barshalom2001}.
+
+\paragraph{Statistics.} Comparisons against CV are paired by onset. We report the median paired ratio $\exp(\operatorname{med}\log(e_{\mathrm{model}}/e_{\mathrm{CV}}))$, the win rate, a Wilcoxon signed-rank $p$-value \citep{wilcoxon1945} and a 95\% CI from a moving-block bootstrap with blocks of four consecutive onsets (2~s) and \num{1000} resamples \citep{kunsch1989}, since neighbouring onsets are correlated.
+
+\paragraph{Other experiments.}
+\emph{Partial visibility}: from onsets every 3~s (3 seeds, 315 test windows) the filter continues for 5~s using only the $K\in\{0,1,2,3\}$ highest-elevation satellites, mimicking grandstands or tree lines.
+\emph{Gap bridging}: gaps of 1, 3, 5 and 10~s are inserted every 8~s (2 seeds, 62--70 test gaps per length) in a window from 8~s before to 5~s after; we compare filter and RTS-smoother maximum error inside the gap.
+\emph{Off-model manoeuvres}: three synthetic planar scenarios (\cref{sec:offmodel}), 30 seeds each.
+\emph{Ablation}: the outage sweep repeated without Doppler (2 seeds).
+
+\begin{table}[t]
+\centering
+\caption{Process noise selected by innovation likelihood on the training laps, and the median 2-s outage error (training laps) at that choice vs.\ the best grid point chosen with truth.}
+\label{tab:tuning}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrr}
+\toprule
+Model & ML choice & $e_{2\mathrm s}$ (ML) & $e_{2\mathrm s}$ (oracle)\\
+\midrule
+CV & $q_a=31.6$ & 37.5 & 37.4\\
+CA & $q_j=100$ & 19.8 & 19.5\\
+CTRV & $q_a=10,\ q_\omega=0.032$ & 20.9 & 20.7\\
+CTRA & $q_j=31.6,\ q_\omega=0.032$ & 20.0 & 19.6\\
+\CTRAP & as CTRA, $\tau_a=1.25,\ \tau_\omega=1.65$ & 18.1 & 17.3\\
+Lap prior & $q_v=3.16,\ q_l=1.0$ & 3.5 & 3.0\\
+\bottomrule
+\multicolumn{4}{l}{\footnotesize Units: $q_a,q_v,q_l$ m$^2$/s$^3$; $q_j$ m$^2$/s$^5$; $q_\omega$ rad$^2$/s$^3$; errors in m.}
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+\subsection{Full-sky accuracy}
+With all satellites, every model reaches 1.36--1.49~m horizontal RMS (95th percentile 2.4--2.6~m) on the test tracks; the acceleration-carrying and lap-prior models are 7--9\% better than CV. All filters are overconfident even here: mean horizontal NEES is 24 (CV) to 85 (CTRA), against an ideal of 2. The cause is the unmodelled 60-s correlated error, which does not average down over successive epochs; we return to this in \cref{sec:discussion}.
+
+\subsection{Error versus gap length}
+\label{sec:gap}
+\Cref{fig:gap,tab:gap,tab:stats} answer the central question.
+\begin{itemize}
+\item \textbf{Short gaps (0.5--3~s).} Every turn-aware model beats CV. At 1~s, \CTRAP{} reduces the median from 7.3 to 3.2~m (ratio 0.44 [0.42, 0.45], better in 86\% of onsets), CTRA to 3.5~m and CA to 2.8~m. CTRV, which carries no acceleration state, gains least (ratio 0.78).
+\item \textbf{Crossover (3--5~s).} By 3~s CTRV and CTRA are within 10\% of CV; by 5~s CTRA (ratio 1.20) and CA (1.15) are \emph{worse} than CV. Extrapolating a braking event or a turn that has already ended costs more than ignoring it. \CTRAP{} remains 15\% better (0.85 [0.82, 0.89]) because its acceleration and yaw rate decay and its mean cannot leave the friction ellipse.
+\item \textbf{Long gaps (10~s).} All extrapolating models end at 376--800~m median; \CTRAP{} is statistically tied with CV (0.99 [0.96, 1.01]); CA is 1.9$\times$ worse.
+\item \textbf{Lap prior.} The median error is 1.6~m at 1~s, 4.3~m at 5~s and 6.6~m at 10~s, with a 95th percentile of 29~m at 10~s: a 32$\times$ reduction against CV at 5~s and 58$\times$ at 10~s.
+\end{itemize}
+All paired differences in \cref{tab:stats} have $p<10^{-6}$. The ordering is the same on every track (\cref{tab:pertrack}), including the training tracks.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_gap_sweep.pdf}
+\caption{Left: median horizontal error at the end of a complete outage (IQR shaded), test tracks, \num{2895} onsets per model. Right: ratio of each model's median to CV's.}
+\label{fig:gap}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Median (95th percentile) horizontal error [m] at the end of a complete outage, test tracks.}
+\label{tab:gap}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrr}
+\toprule
+Gap & 1 s & 2 s & 3 s & 5 s & 10 s\\
+\midrule
+CV & 7.3 (17) & 26.8 (64) & 56.7 (130) & 140 (303) & 383 (841)\\
+CA & 2.8 (7) & 16.1 (42) & 45.5 (117) & 165 (372) & 800 (1604)\\
+CTRV & 4.6 (12) & 20.9 (49) & 52.1 (115) & 154 (296) & 429 (846)\\
+CTRA & 3.5 (7) & 20.3 (43) & 56.1 (117) & 169 (339) & 536 (1152)\\
+\CTRAP & 3.2 (8) & 15.9 (40) & 41.4 (97) & 122 (265) & 376 (795)\\
+Lap prior & 1.6 (4) & 2.8 (9) & 3.8 (13) & 4.3 (19) & 6.6 (29)\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Paired comparison with CV: median error ratio [95\% block-bootstrap CI] and win rate. All Wilcoxon $p<10^{-6}$.}
+\label{tab:stats}
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lllll}
+\toprule
+ & 1 s & 3 s & 5 s & 10 s\\
+\midrule
+CA & .40 [.38,.42] 82\% & .79 [.74,.84] 60\% & 1.15 [1.10,1.22] 41\% & 1.91 [1.83,1.97] 17\%\\
+CTRV & .78 [.76,.82] 73\% & 1.00 [.98,1.01] 50\% & 1.04 [1.02,1.06] 44\% & 1.03 [1.01,1.05] 45\%\\
+CTRA & .45 [.44,.47] 81\% & .92 [.87,.96] 55\% & 1.20 [1.15,1.25] 40\% & 1.39 [1.31,1.46] 32\%\\
+\CTRAP & .44 [.42,.45] 86\% & .69 [.67,.72] 72\% & .85 [.82,.89] 61\% & .99 [.96,1.01] 51\%\\
+Lap prior & .23 [.22,.25] 92\% & .07 [.07,.08] 98\% & .03 [.03,.04] 100\% & .02 [.02,.02] 100\%\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Median error [m] at 1 / 3 / 5~s by track.}
+\label{tab:pertrack}
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lllll}
+\toprule
+Track & CV & CTRA & \CTRAP & Lap prior\\
+\midrule
+Monza & 5.5/49/130 & 2.5/39/146 & 2.3/34/103 & 1.2/3.3/3.4\\
+Monaco & 8.4/60/140 & 4.2/60/165 & 3.9/46/125 & 2.4/6.5/6.9\\
+Spa & 7.7/62/150 & 3.6/52/164 & 3.5/42/124 & 1.7/3.2/4.2\\
+Singapore & 7.4/58/139 & 3.7/62/189 & 3.3/45/128 & 1.4/3.9/4.5\\
+\midrule
+Silverstone & 8.6/69/171 & 3.2/56/172 & 3.1/41/120 & 2.1/4.6/5.3\\
+Suzuka & 10.8/85/195 & 3.6/55/180 & 3.8/53/144 & 2.2/4.0/5.0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Where and why the models fail}
+\paragraph{Manoeuvre at onset.} \Cref{tab:maneuver,fig:maneuver} stratify by what the car is doing when the satellites disappear. Turn-aware models help most when a turn or braking has already begun: for 1-s gaps starting in a corner, CV gives 11.6~m and \CTRAP{} 3.8~m; starting under braking, CV gives 12.7~m and CTRA 4.5~m. On straights the gain is smaller (4.6 vs.\ 2.5~m) and comes from the acceleration state. By 5~s the advantage persists only for \CTRAP{} in corners (117 vs.\ 147~m). \Cref{fig:heatmap} maps the same effect around Monza: CV errors concentrate at corner entries, which \CTRAP{} partly removes and the lap prior removes almost entirely.
+
+\paragraph{Model structure versus onset estimation.} To separate the two error sources, each model is also propagated from the \emph{true} onset state (\cref{fig:decomp}). At 3~s the true-state error is within 10\% of the EKF-state error for every model (e.g.\ CTRA 51.8 vs.\ 56.5~m; CV 56.7 vs.\ 56.3~m). With Doppler, speed is known to 0.1~m/s and heading to 0.002~rad at onset; what fails is the \emph{assumption} about how the motion continues. Only at 1~s does estimation matter (CTRA 2.6 vs.\ 3.6~m), through the noisier acceleration and yaw-rate estimates.
+
+\paragraph{Case studies.} \Cref{fig:case} shows a 6.0-s, 417-m outage over the Monaco tunnel segment (arc length 1.48--1.90~km, entry at 211~km/h). Errors at GNSS return are CV 236~m, CA 331~m, CTRV 143~m, CTRA 257~m, \CTRAP{} 217~m and lap prior 19~m. In this long right-hander \CTRAP's decaying yaw rate under-turns, while CTRV, which keeps turning, does best among the kinematic models. In a 4-s outage starting 1~s into Monza's longest corner, CTRV reaches 39~m against CV's 299~m, and the lap prior 4.5~m.
+
+\begin{table*}[t]
+\centering
+\caption{Median error [m] by manoeuvre at onset (straight / braking / cornering), test tracks.}
+\label{tab:maneuver}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llll}
+\toprule
+ & 1 s & 3 s & 5 s\\
+\midrule
+CV & 4.6 / 12.7 / 11.6 & 43 / 110 / 75 & 125 / 232 / 147\\
+CA & 2.6 / 3.8 / 3.0 & 38 / 49 / 55 & 145 / 134 / 209\\
+CTRV & 3.9 / 11.4 / 4.8 & 43 / 97 / 57 & 130 / 205 / 177\\
+CTRA & 2.7 / 4.5 / 4.3 & 42 / 58 / 68 & 153 / 153 / 199\\
+\CTRAP & 2.5 / 5.8 / 3.8 & 34 / 66 / 43 & 118 / 164 / 117\\
+Lap prior & 1.5 / 1.6 / 1.7 & 3.6 / 5.0 / 4.0 & 3.8 / 9.4 / 4.5\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_decomposition.pdf}
+\caption{Median outage error from the EKF onset state (solid) and from the true onset state (dotted), test tracks, seed 0. The curves nearly coincide beyond 2~s: the motion assumption, not the onset estimate, limits accuracy.}
+\label{fig:decomp}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_case_monaco_tunnel.pdf}
+\caption{Monaco tunnel segment, 6.0~s without satellites. Predicted paths, 95\% ellipses every 2~s (dotted) and at GNSS return (solid). The square marks signal loss; the star marks the true position at reacquisition.}
+\label{fig:case}
+\end{figure*}
+
+\subsection{Off-model manoeuvres}
+\label{sec:offmodel}
+Real F1 laps are not generated by any of the filter models, but to test explicitly whether the comparison rewards the assumptions used to create the motion, we integrate three synthetic planar trajectories ($\dot x = v\cos\psi$, $\dot y=v\sin\psi$, $\dot\psi=\omega(t)$, $\dot v = a(t)$ at 200~Hz), each preceded by a 12-s straight so the filters converge:
+\begin{itemize}
+\item \textbf{Control:} constant radius at 70~m/s and 3.5~g (exactly CTRV/CTRA); 5-s outage starting 1~s after turn-in.
+\item \textbf{Chicane:} braking 85$\to$30~m/s, then lateral acceleration $3\,\mathrm{g}\sin(\cdot)$ that reverses sign; the 4-s outage starts inside the first turn.
+\item \textbf{Trail-braking hairpin:} 88$\to$18~m/s with curvature ramping quadratically to a 15-m apex radius while braking, then exit; the 4-s outage starts mid-entry.
+\end{itemize}
+\Cref{fig:offmodel,tab:offmodel} show that the winner changes with the manoeuvre. On the control, CTRV ends at 8~m against CV's 375~m, a 46$\times$ advantage that an in-model test would report. On the chicane \emph{CV wins} at the end of the gap (24~m) because the S-bend's net heading change is near zero while CTRV and CTRA keep turning the first way (142--147~m); \CTRAP{} is best at 2~s (16.5~m) and second at 4~s (85~m). On the hairpin \emph{CA wins} (29~m): its Cartesian acceleration vector already combines braking and turning, whereas CTRV keeps the entry curvature (132~m). Coverage at the end of the gap is all-or-nothing: models that are wrong are confidently wrong (0--10\% coverage).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_offmodel.pdf}
+\caption{Off-model stress tests. Top: truth (black), predicted paths and final 95\% ellipses (seed 0). Bottom: median error over 30 seeds.}
+\label{fig:offmodel}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Off-model scenarios: median error [m] at 2~s / end of gap, and coverage of the 95\% ellipse at the end (30 runs).}
+\label{tab:offmodel}
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lccc}
+\toprule
+ & Control (5 s) & Chicane (4 s) & Hairpin (4 s)\\
+\midrule
+CV & 74 / 375, 0\% & 34 / \textbf{24}, 100\% & 47 / 162, 0\%\\
+CA & 28 / 342, 30\% & 46 / 277, 0\% & 7 / \textbf{29}, 100\%\\
+CTRV & 2 / \textbf{8}, 100\% & 21 / 142, 0\% & 39 / 132, 0\%\\
+CTRA & 3 / 11, 100\% & 41 / 147, 0\% & 23 / 96, 10\%\\
+\CTRAP & 26 / 228, 0\% & 17 / 85, 0\% & 22 / 90, 0\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Is the predicted uncertainty honest?}
+\label{sec:consistency}
+\Cref{fig:consistency} reports the fraction of onsets whose true position lies inside the predicted 95\% ellipse. CV and CTRV fall from 52--55\% at 1~s to 25\% at 10~s; \CTRAP{} stays at 40--55\%; CTRA rises to 80\% at 10~s only because its covariance grows faster than its error. CA (85--97\%) and the lap prior (81--98\% from 3~s) are close to calibrated. White process noise tuned on 0.1-s innovations cannot represent the onset or end of a manoeuvre, so the kinematic models are overconfident precisely when it matters. This is operationally important: at reacquisition, an overconfident filter gates out correct measurements or converges slowly.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_consistency.pdf}
+\caption{Uncertainty consistency during complete outages, test tracks. Left: coverage of the 95\% ellipse. Right: median horizontal NEES (the $\chi^2_2$ median is 1.39).}
+\label{fig:consistency}
+\end{figure*}
+
+\subsection{Partial visibility}
+Tracking even a few satellites changes the picture (\cref{fig:partial}). After 5~s, the median error with 0 / 1 / 2 / 3 satellites is 152 / 91 / 25 / 1.9~m for CV and 126 / 79 / 29 / 1.6~m for \CTRAP; the lap prior gives 4.0 / 3.4 / 1.8 / 1.3~m. With the clock modelled, three satellites (fewer than a snapshot fix needs) already recover near full-sky accuracy, and two reduce the error 4--15$\times$ relative to a complete outage. This is the practical value of tight coupling.
+
+\subsection{Offline gap bridging}
+If the application is offline (lap reconstruction), the RTS smoother uses measurements after the gap (\cref{fig:bridge}). For CV, which is linear, the smoother reduces the median maximum in-gap error from 142 to 12~m for a 5-s gap and from 371 to 60~m for a 10-s gap. For the nonlinear CTRA the one-pass extended smoother helps at 1--3~s but \emph{fails} at 5--10~s (156 and 845~m, worse than filtering at 10~s): it linearises about a filtered path that is hundreds of metres wrong. An iterated (Gauss--Newton) smoother \citep{sarkka2023} would address this. The lap prior bridges a 10-s gap to 5.9~m.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_partial.pdf}
+\caption{Median error after 5~s with only the $K$ highest-elevation satellites tracked.}
+\label{fig:partial}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_bridge.pdf}
+\caption{Median of the maximum error inside the gap: real-time filter vs.\ RTS smoother.}
+\label{fig:bridge}
+\end{figure}
+
+\subsection{Ablation: Doppler}
+\label{sec:ablation}
+Without Doppler (\cref{fig:ablation}), the onset motion state must be inferred from pseudorange differences, and 1-s errors rise from 7.1 to 13.7~m (CV), 3.5 to 13.2~m (CTRA) and 3.2 to 12.0~m (\CTRAP), almost erasing the turn-aware advantage at short gaps. At 5~s the penalty is 12--31\%. The lap prior is nearly unaffected (1.5 vs.\ 2.4~m at 1~s; 4.4 vs.\ 4.2~m at 5~s) because its turn comes from the map.
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+\paragraph{Answer to the research question.} A turn-aware model reduces outage error, but only while the manoeuvre in progress at onset continues: roughly the first 2--3~s at F1 accelerations. Beyond $\sim$4~s, extrapolated turns and braking become liabilities unless they are physically bounded and allowed to decay, and even then the gain vanishes by 10~s. The decisive factor for long gaps is \emph{prior information about the path}, here a lap of another driver, which bounds the error by the line-to-line offset and the speed-profile mismatch.
+
+\paragraph{No single kinematic model wins.} The off-model tests show that each model is a hypothesis about how manoeuvres evolve: CTRV that turns persist, CA that the acceleration vector persists, \CTRAP{} that manoeuvres end. An interacting multiple-model (IMM) filter over CV, CA and \CTRAP{} is the natural next step, and its mode probabilities would also improve covariance realism.
+
+\paragraph{Limitations.}
+(i) Smoothing attenuates peak braking (3.8~g vs.\ $\sim$5~g real), so errors are lower bounds.
+(ii) The constellation is nominal and there is no multipath or NLOS at tunnel portals, which in reality corrupt the last measurements before an outage.
+(iii) The F1 frame is treated as ENU, and the tunnel position is approximate.
+(iv) The lap prior comes from the same session and is optimistic relative to a map from another day or setup.
+(v) The filter neglects time-correlated pseudorange errors, which makes it overconfident even with full sky (NEES 24--85); per-satellite Gauss--Markov bias states or $\vect R$ inflation would restore consistency.
+(vi) No inertial sensors are used. For multi-second outages, tightly coupled IMU and wheel-speed aiding \citep{groves2013} is standard practice and should be the next comparison.
+
+% =====================================================================
+\section{Conclusion}
+Using raw F1 timing data treated carefully as simulation truth, we showed that turn-aware motion models cut GNSS outage error by up to 56\% for 1-s gaps, that the benefit disappears as gaps lengthen past about 4~s, that explicit physical constraints keep a turn model useful longest, and that a lap prior reduces 5-s error 32-fold. Testing on manoeuvres that violate the turn model and checking covariance consistency were essential: an in-model test would have overstated the turn-aware benefit by more than an order of magnitude, and the kinematic models are confidently wrong when they fail.
+
+\paragraph{Reproducibility.} All code (data loader, truth construction, simulator, filters, experiments, figures) and cached results accompany this report; \texttt{python src/experiments.py all \&\& python src/figures.py} regenerates every number and figure.
+
+% =====================================================================
+\appendix
+\section{Response to instructor feedback}
+\begin{table}[h]
+\centering
+\caption{Feedback and where it is addressed.}
+\label{tab:feedback}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.42\columnwidth}p{0.5\columnwidth}}
+\toprule
+Feedback & Response\\
+\midrule
+FastF1 positions are not exact; use the path as the known answer & Raw samples only; smoothed path is simulation truth; all measurements synthesised from it (\cref{sec:truth,sec:gnss})\\
+Explain smoothing or changes & Selection by independent Speed channel; residual decomposition; physical checks; peak attenuation stated (\cref{fig:data,tab:truth})\\
+Compare as gaps lengthen & 0--10~s sweep, paired statistics (\cref{fig:gap,tab:gap,tab:stats})\\
+Manoeuvre not following the turn model & Chicane, trail-braking hairpin, control (\cref{sec:offmodel})\\
+\citet{ryu2004}: physical constraints & Friction ellipse, power limit, $v\ge0$ in \CTRAP; g-g check of truth\\
+\citet{sarkka2023}: compare models, show uncertainty & 95\% ellipses, NEES and coverage; ML tuning; RTS smoothing (\cref{sec:consistency})\\
+FastF1 \texttt{core.py}: merging and interpolation & Quadratic $X/Y/Z$ interpolation and integrated Distance identified and avoided\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Supporting results}
+\label{app:extra}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_tuning.pdf}
+\caption{Truth-free tuning. (a) Each point is one process-noise setting on the training laps; the likelihood-optimal choice ($\star$) is close to the setting with the lowest 2-s outage error for every model. (b) Innovation negative log-likelihood surface for CTRA; the optimum is interior to the grid.}
+\label{fig:tuning}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_maneuver.pdf}
+\caption{Median outage error by manoeuvre at onset (straight, braking, cornering) for 1-, 3- and 5-s gaps, test tracks.}
+\label{fig:maneuver}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_heatmap_monza.pdf}
+\caption{Monza: median horizontal error after a 2-s gap as a function of where the gap starts (5 seeds).}
+\label{fig:heatmap}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_ablation_doppler.pdf}
+\caption{Doppler ablation: outage error with (solid) and without (dotted) Doppler before the gap, test tracks, 2 seeds.}
+\label{fig:ablation}
+\end{figure}
+
+\footnotesize
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

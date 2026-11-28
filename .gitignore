@@ -1,0 +1,16 @@
+# raw F1 timing data: re-download with `python src/load_openf1.py` (F1 data has its own terms of use)
+data/
+cache_f1/
+# build outputs and stale copies
+*.zip
+report_overleaf/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+*.aux
+*.log
+*.bbl
+*.blg
+*.out
+*.synctex.gz
