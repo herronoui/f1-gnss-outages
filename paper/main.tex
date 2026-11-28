@@ -59,7 +59,7 @@ GNSS positioning in a moving vehicle is interrupted by tunnels, bridges, grandst
 The same question arises far beyond racing: automated cars in urban canyons and tunnels, drones under bridges, and any receiver that must bridge a short outage before an inertial or map-based aid takes over. Receivers commonly default to constant-velocity dynamics, while the tracking literature offers curvilinear models that are known to follow manoeuvring vehicles better \citep{schubert2008}. What is not established is \emph{for how long} a turn-aware model remains better once measurements stop, whether physical constraints extend that window, and whether the predicted uncertainty is trustworthy at reacquisition, when the filter decides whether to accept the first new measurements. Answering these questions quantitatively tells a designer when to rely on a better kinematic model and when to invest in prior information instead.
 
 \subsection{Research question and scope}
-The project asks: \emph{Can a turn-aware motion model reduce GNSS positioning error during signal outages compared with a constant-velocity model?} Instructor feedback sharpened this question in four ways, each addressed here (\cref{tab:feedback} in \cref{app:feedback}): (i) treat the FastF1 path as the known answer \emph{within} a simulation and document any smoothing (\cref{sec:truth}); (ii) compare methods as gaps lengthen (\cref{sec:gap}); (iii) test manoeuvres that do not follow the turn model (\cref{sec:offmodel}); and (iv) use \citet{ryu2004} for physical constraints, \citet{sarkka2023} for model comparison and path uncertainty, and the FastF1 source \citep{fastf1} for how channels are merged and interpolated.
+The project asks: \emph{Can a turn-aware motion model reduce GNSS positioning error during signal outages compared with a constant-velocity model?} Feedback on the pitch presentation sharpened this question in four ways, each addressed here (\cref{tab:feedback} in \cref{app:feedback}): (i) treat the FastF1 path as the known answer \emph{within} a simulation and document any smoothing (\cref{sec:truth}); (ii) compare methods as gaps lengthen (\cref{sec:gap}); (iii) test manoeuvres that do not follow the turn model (\cref{sec:offmodel}); and (iv) use \citet{ryu2004} for physical constraints, \citet{sarkka2023} for model comparison and path uncertainty, and the FastF1 source \citep{fastf1} for how channels are merged and interpolated.
 
 \subsection{Contributions}
 \begin{enumerate}
@@ -187,7 +187,7 @@ Position is $\vect p=[e,n,u]$; vertical motion is a random-walk velocity in ever
 \begin{itemize}
 \item \textbf{CV}: $[\vect p, v_e, v_n, v_u]$ with white acceleration $q_a$. \textbf{CA}: adds $[a_e, a_n]$ with white jerk $q_j$.
 \item \textbf{CTRV}: $[\vect p, v, \psi, \omega, v_u]$ with $\dot e = v\cos\psi$, $\dot n = v\sin\psi$, $\dot\psi=\omega$, and white $\dot v$, $\dot\omega$. \textbf{CTRA}: adds tangential acceleration $a$ ($\dot v=a$) with white $\dot a$.
-\item \textbf{\CTRAP}: CTRA with Singer-type mean reversion $\dot a = -a/\tau_a + w_a$, $\dot\omega=-\omega/\tau_\omega+w_\omega$ \citep{singer1970}, and, following the physical-consistency idea of \citet{ryu2004}, an envelope applied to the predicted mean after each step (\cref{alg:ctrap}):
+\item \textbf{\CTRAP}: CTRA with Singer-type mean reversion $\dot a = -a/\tau_a + w_a$, $\dot\omega=-\omega/\tau_\omega+w_\omega$ \citep{singer1970}, and, following the physical-constraint checks of \citet{ryu2004} but without his inertial, wheel-speed or steering inputs, an envelope applied to the predicted mean after each step (\cref{alg:ctrap}):
 \begin{equation}
 0\le v\le v_{\max},\qquad a_{\mathrm{brk}}\le a\le \min\!\bigl(a_{\mathrm{trc}},\,(P/m)/v\bigr),\qquad
 (a/a_x)^2+(v\omega/a_y)^2\le 1,
@@ -385,7 +385,7 @@ Using raw F1 timing data treated carefully as simulation truth and a single tigh
 All code (data loader, truth construction, GNSS simulator, filters, experiments and figure scripts) and cached results are available at \coderepo. Running \texttt{python src/experiments.py all \&\& python src/figures.py} regenerates every number and figure in this paper.
 
 \section*{acknowledgements}
-The author thanks the AA\,272 teaching team for feedback on the project proposal, which shaped the treatment of the reference truth, the gap-length sweep and the off-model tests.
+The author thanks the AA\,272 teaching team for feedback on the pitch presentation, which shaped the treatment of the reference truth, the gap-length sweep and the off-model tests.
 
 \bibliographystyle{apalike}
 \bibliography{refs}
@@ -395,25 +395,46 @@ The author thanks the AA\,272 teaching team for feedback on the project proposal
 \appendix
 \renewcommand{\thesection}{\Alph{section}}
 
-\section{Response to instructor feedback}
+\section{Response to pitch-presentation feedback}
 \label{app:feedback}
+\Cref{tab:feedback} lists each point of the feedback on the pitch presentation, what was changed in response, and what the change showed. Every row points to the section, figure or table where the evidence is presented.
 \begin{table}[h]
 \centering
-\caption{Feedback and where it is addressed.}
+\caption{Pitch feedback, response and outcome.}
 \label{tab:feedback}
 \small
-\renewcommand{\arraystretch}{1.12}
-\begin{tabular}{>{\raggedright\arraybackslash}p{2.5in}>{\raggedright\arraybackslash}p{4.1in}}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{>{\raggedright\arraybackslash}p{1.75in}>{\raggedright\arraybackslash}p{2.45in}>{\raggedright\arraybackslash}p{2.4in}}
 \toprule
-Feedback & Response\\
+Feedback & What was done & What it showed\\
 \midrule
-FastF1 positions are not exact; use the path as the known answer & Raw samples only; smoothed path is simulation truth; all measurements synthesised from it (\cref{sec:truth,sec:gnss})\\
-Explain smoothing or changes & $\lambda$ selected by independent Speed channel; residual decomposition; physical checks; peak attenuation stated (\cref{fig:data,tab:truth})\\
-Compare as gaps lengthen & 0--10-s sweep with paired statistics (\cref{fig:gap,tab:gap,tab:stats})\\
-Manoeuvre not following the turn model & Chicane, trail-braking hairpin and a control (\cref{fig:offmodel,tab:offmodel})\\
-\citet{ryu2004}: physical constraints & Friction ellipse, power limit and $v\ge0$ in \CTRAP{} (\cref{alg:ctrap}); g-g check of truth\\
-\citet{sarkka2023}: compare models, show uncertainty & 95\% ellipses, NEES and coverage; likelihood tuning; RTS smoothing (\cref{fig:consistency})\\
-FastF1 \texttt{core.py}: merging and interpolation & Quadratic $X/Y/Z$ interpolation and integrated Distance identified and avoided (\cref{sec:truth})\\
+FastF1 positions are not exact measurements; use the chosen path as the known answer and generate noisy satellite measurements from it &
+Only raw position samples are used; the smoothed path is declared simulation truth, and all pseudoranges and Doppler are synthesised from it with clock, white and Gauss--Markov errors (\cref{sec:truth,sec:gnss}) &
+Errors are measured against an exactly known answer; no claim is made that the path is the car's surveyed position\\
+\addlinespace
+Explain any smoothing or changes to the original data &
+Smoothing spline with $\lambda$ chosen by the independent Speed channel rather than GCV; residuals split along/cross-track; g-g and speed checks (\cref{fig:data}, \cref{tab:truth}) &
+Residuals are 2.4--3.1~m along-track vs.\ 0.9--1.8~m cross-track ($\sim$40-ms timing jitter); spline speed matches Speed to 1.9--3.1~m/s; peaks are attenuated, so errors are lower bounds\\
+\addlinespace
+How do the methods compare as GPS gaps become longer? &
+0.5--10-s sweep, \num{2895} paired onsets per model on held-out tracks; paired ratios, Wilcoxon tests, block-bootstrap CIs (\cref{sec:gap}, \cref{fig:gap}, \cref{tab:gap,tab:stats}) &
+At 1~s \CTRAP{} is 0.44$\times$ CV; at 5~s \CTRAP{} 0.85$\times$ but CTRA 1.20$\times$; at 10~s no kinematic model beats CV (0.99); the lap prior stays at 6.6~m\\
+\addlinespace
+Try a manoeuvre that does not follow the turning model &
+Three 200-Hz synthetic trajectories: a constant-radius control, a chicane with sign-reversing lateral acceleration, and a trail-braking hairpin (\cref{sec:offmodel}, \cref{fig:offmodel}, \cref{tab:offmodel}) &
+The winner changes: CTRV on the control (8 vs.\ 375~m), CV on the chicane (24~m), CA on the hairpin (29~m); wrong models are confidently wrong (0--10\% coverage)\\
+\addlinespace
+\citet{ryu2004}: physical constraints and checks, without assuming identical sensor inputs &
+Friction ellipse, power limit, traction limit and $0\le v\le v_{\max}$ imposed on the \CTRAP{} mean (\cref{alg:ctrap}); truth checked in the g-g plane; no IMU, wheel-speed or steering inputs assumed &
+Bounding and decaying the manoeuvre keeps \CTRAP{} 15\% better than CV at 5~s, where unconstrained CTRA is 20\% worse\\
+\addlinespace
+\citet{sarkka2023}: compare motion models and show how uncertain each predicted path is &
+95\% ellipses on every predicted path (\cref{fig:problem,fig:case,fig:offmodel}); NEES and coverage vs.\ gap length (\cref{fig:consistency}); innovation-likelihood tuning; RTS smoothing &
+CV and CTRV fall to 25\% coverage at 10~s (overconfident); CA and the lap prior are near calibrated; one-pass extended RTS fails for CTRA at long gaps\\
+\addlinespace
+FastF1 \texttt{core.py}: check how channels are merged and interpolated before deriving velocity or acceleration &
+Source inspected: \texttt{get\_telemetry()} quadratically interpolates $X,Y,Z$ onto car-data timestamps and \texttt{Distance} is integrated from \texttt{Speed}; both are avoided, and derivatives come from the spline (\cref{sec:truth}, \cref{tab:design}) &
+Raw finite-difference speeds reach 133--233~m/s (the car never exceeds 97~m/s), confirming that interpolated or differenced coordinates are not usable as truth\\
 \bottomrule
 \end{tabular}
 \end{table}
