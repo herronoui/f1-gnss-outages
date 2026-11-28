@@ -1,35 +1,29 @@
 # Speaker script: "Coasting through the dark: GNSS outages at F1 speed"
 
-Target: **2:00** for 7 main slides (~300 words at ~150 words/min). Slides 8–13 are backups for Q&A.
-Bold words are the ones to land. The gap and off-model charts animate on arrival in the web deck; let each play while you talk.
-
-| # | Slide | Time | Cumulative |
-|---|-------|------|-----------|
-| 1 | Cover (Monaco tunnel animation) | 10 s | 0:10 |
-| 2 | The question in plain words | 15 s | 0:25 |
-| 3 | How I tested it | 20 s | 0:45 |
-| 4 | Three findings | 15 s | 1:00 |
-| 5 | Error as the gap grows (animated) | 25 s | 1:25 |
-| 6 | Off-model stress test (animated) | 20 s | 1:45 |
-| 7 | Takeaways | 15 s | 2:00 |
-
-Backups: 8 Monaco tunnel diagnosis · 9 reference truth · 10 uncertainty honesty · 11 partial sky and smoothing · 12 feedback map · 13 limitations.
+Target: **2:00**, about 310 spoken words at a confident 155 words/min. Bold words are the ones to land; *[pause]* means a full beat of silence. Let the gap and off-model charts animate while you talk.
 
 ---
 
-**1. Cover.** A Formula 1 car enters the Monaco tunnel at over 200 kilometres per hour, and every satellite disappears for **six seconds**. The filter can only coast on its motion model; each colour is a different guess.
+**1. Cover (0:00–0:12).** Six seconds. That's how long a Formula 1 car spends in the Monaco tunnel: 417 metres at 211 km/h, with **zero satellites**. When the signal returns, a standard constant-velocity filter is **236 metres off**. *[pause]*
 
-**2. Question.** When they return, how far off is the filter? Three guesses: **keep going straight**, the usual default; **keep turning**, a turn-aware model; or **follow the track** you already know. My question: does the turn-aware model beat constant velocity, and does that still hold as the gap grows from one to ten seconds?
+**2. Question (0:12–0:22).** So my question: when GNSS disappears, does a **turn-aware motion model** beat constant velocity, and **for how long**?
 
-**3. Method.** I need a **known answer**: raw F1 positions, smoothed and checked against the car's speed sensor, with GPS pseudoranges and Doppler simulated from that path. One tightly coupled filter, six motion models, tuned **without truth**, and almost **3,000 outages** on four tracks it has never seen.
+**3. Method (0:22–0:47).** Answering that honestly needs a **known answer**. F1 timing positions aren't surveyed, so a smoothed path becomes the truth inside a simulation. Standard cross-validation gave **61 g braking** at Suzuka, which is impossible, because the noise is **40-millisecond timing jitter**. So I tuned the smoothing against the car's own speed sensor. From that path I simulate pseudoranges and Doppler, then run one tightly coupled EKF with six motion models, tuned **without ever touching truth**, on **2,895 paired outages** across four unseen tracks.
 
-**4. Findings.** Three findings. One: for a one-second gap, a turn-aware model with physical limits cuts error by **56 percent**. Two: around **four seconds** that advantage disappears. Three: knowing the track fixes it, with **32 times** lower error at five seconds.
+**4–5. Findings and gap sweep (0:47–1:20).** At one second, a physics-constrained turn model cuts error from **7.3 to 3.2 metres**: 56 percent, p below ten to the minus six. But watch the curves **converge**. By five seconds, plain CTRA is **20 percent worse** than going straight, because it keeps turning after the corner ends. Bounding it by the friction ellipse keeps it 15 percent better. By ten seconds, **no kinematic model beats a straight line**. What does? A lap prior from a different driver: **6.6 metres** after ten seconds.
 
-**5. Gap sweep.** As the gap grows: in the blue zone, under three seconds, every turn-aware model beats going straight. Then the curves **converge**: by five seconds plain CTRA is worse than constant velocity, because it keeps extrapolating a turn that already ended. Only the **lap prior** stays bounded, about seven metres after ten seconds.
+**6. Off-model (1:20–1:42).** Then I tried to **break my own model**. On a perfect constant turn, the usual test, CTRV looks **46 times** better. Through a chicane, **straight wins**. In a trail-braking hairpin, **constant acceleration wins**. And the wrong models are **confidently wrong**: their 95 percent ellipses hold the truth under 10 percent of the time.
 
-**6. Off-model.** Next, manoeuvres the turn model doesn't expect. On a constant turn, CTRV wins. Through a chicane, **going straight wins**. In a trail-braking hairpin, **constant acceleration wins**. No single model is right everywhere.
+**7. Takeaways (1:42–2:00).** So turn models buy you **two to three seconds**. Beyond that, the information must come from outside: a map, an IMU, or several models together. An in-model test would have overstated the benefit tenfold. *[pause]* **Testing where your model is wrong is the result.** Thank you.
 
-**7. Takeaways.** Under three seconds, use a **constrained turn model** and keep Doppler. Beyond four, bring **prior information**: a map or an IMU. Keep every satellite: three already give almost full accuracy. And report **honest uncertainty**: the straight-line filter is confidently wrong when it fails. Thank you.
+---
+
+## Delivery notes
+
+- Open without "Hi, my name is…". Say "Six seconds" and wait one beat before the next word.
+- Say "p below ten to the minus six" slowly; it's the moment the room hears rigor.
+- On slide 6, say "break my own model" with a slight smile. Instructors remember students who attack their own result.
+- If you run long, cut the friction-ellipse sentence on slide 5 (about 4 s).
 
 ---
 
