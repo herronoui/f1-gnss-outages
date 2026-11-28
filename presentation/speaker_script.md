@@ -4,17 +4,17 @@ Target: **2:00**, about 310 spoken words at a confident 155 words/min. Bold word
 
 ---
 
-**1. Cover (0:00–0:12).** Six seconds. That's how long a Formula 1 car spends in the Monaco tunnel: over 400 metres at 211 km/h, with **no GPS at all**. When the signal comes back, the standard filter thinks the car is **236 metres away**, more than two football fields off. *[pause]*
+**1. Cover (0:00–0:12).** Six seconds. That's how long an F1 car spends in the Monaco tunnel at 211 km/h, with **no GPS at all**. When the signal comes back, the standard filter thinks the car is **236 metres away**, more than two football fields off. *[pause]*
 
-**2. Question (0:12–0:25).** Without satellites, the receiver has to **guess** where the car went. Most receivers assume it **keeps going straight**. My question: is it better to assume the car **keeps turning**, and **how long** does that guess stay good?
+**2. Question (0:12–0:25).** Without satellites, the receiver must **guess** where the car went. Most assume it **keeps going straight**. My question: is it better to assume the car **keeps turning**, and **how long** does that guess stay good?
 
-**3. Method (0:25–0:50).** To grade a guess, you need the **right answer**. F1 position data is noisy, so I smoothed it into a clean path and used it as ground truth inside a simulation. The obvious smoothing said the car braked at **61 g**, which is impossible, so I checked it against the car's own speedometer instead. From that path I simulate real GPS signals, then test six ways of guessing, all tuned **without peeking at the answer**, on almost **3,000 outages** on tracks the system has never seen.
+**3. Method (0:25–0:50).** To grade a guess, you need the **right answer**. F1 position data is noisy, so I smoothed it into a clean path and made that the truth in a simulation. The obvious smoothing said the car braked at **61 g**, which is impossible, so I checked it against the car's own speedometer instead. From that path I simulate GPS signals and test six ways of guessing, all tuned **without peeking at the answer**, on almost **3,000 outages** on tracks the system has never seen.
 
-**4–5. Findings and gap sweep (0:50–1:22).** For a one-second outage, "keep turning, within the tyres' grip limit" **cuts the error in half**: 7.3 metres down to 3.2. But watch what happens as the gap grows. A turn **ends**, and a model that keeps turning drives off into the grass. By five seconds, plain "keep turning" is **20 percent worse than straight**. By ten seconds, **nothing beats a straight line**, except one thing: **knowing the track**. A previous lap as a map keeps the error under **7 metres**.
+**4–5. Findings and gap sweep (0:50–1:22).** For a one-second outage, "keep turning, within the tyres' grip limit" **cuts the error in half**: 7.3 metres down to 3.2. But as the gap grows, the turn **ends**, and a model that keeps turning drives off into the grass. By five seconds, plain "keep turning" is **20 percent worse than straight**. By ten seconds, **nothing beats a straight line**, except one thing: **knowing the track**. A previous lap as a map keeps the error under **7 metres**.
 
-**6. Off-model (1:22–1:44).** Then I tried to **break my own model**. On a perfect circle, "keep turning" looks **46 times** better. That's the easy test. Through a chicane, an S-bend, **straight wins**. In a hairpin, **constant acceleration wins**. And the wrong guesses are **confidently wrong**: their confidence bubble misses the real car over 90 percent of the time.
+**6. Off-model (1:22–1:44).** Then I tried to **break my own model**. On a perfect circle, "keep turning" looks **46 times** better. That's the easy test. Through a chicane, an S-bend, **straight wins**. In a hairpin, **constant acceleration wins**. And wrong guesses are **confidently wrong**: their confidence bubble misses the car over 90 percent of the time.
 
-**7. Takeaways (1:44–2:00).** So a smarter motion model buys you **two or three seconds**. After that, you need **outside information**: a map, or an inertial sensor. *[pause]* And the real lesson: **test your model where it's wrong, not where it's right.** Thank you.
+**7. Takeaways (1:44–2:00).** So a smarter motion model buys **two or three seconds**. After that, you need **outside information**: a map or an inertial sensor. *[pause]* And the real lesson: **test your model where it's wrong, not where it's right.** Thank you.
 
 ---
 
